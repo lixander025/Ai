@@ -364,6 +364,7 @@
             justify-content: space-between;
             align-items: center;
             margin-bottom: 20px;
+            color: #4ecdc4;
         }
         
         .close-modal {
@@ -457,6 +458,7 @@
         
         .sidebar-menu a:hover {
             background: rgba(255, 255, 255, 0.1);
+            color: #4ecdc4;
         }
         
         .sidebar-menu i {
@@ -635,10 +637,62 @@
         .hidden-admin {
             display: none;
         }
+
+        /* Estilos para notificaciones */
+        .notification-toast {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            background: #2ecc71;
+            color: white;
+            padding: 15px 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.3);
+            z-index: 2000;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            animation: slideIn 0.3s ease;
+        }
+        
+        .notification-toast.error {
+            background: #e74c3c;
+        }
+        
+        @keyframes slideIn {
+            from { transform: translateX(100px); opacity: 0; }
+            to { transform: translateX(0); opacity: 1; }
+        }
+        
+        .loader {
+            display: inline-block;
+            width: 20px;
+            height: 20px;
+            border: 3px solid rgba(255,255,255,.3);
+            border-radius: 50%;
+            border-top-color: #fff;
+            animation: spin 1s ease-in-out infinite;
+        }
+        
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        .sync-status {
+            position: fixed;
+            top: 10px;
+            right: 10px;
+            background: rgba(0, 0, 0, 0.5);
+            padding: 5px 10px;
+            border-radius: 5px;
+            font-size: 12px;
+            z-index: 1000;
+        }
     </style>
 </head>
 <body>
     <div class="overlay" id="overlay"></div>
+    <div class="sync-status" id="syncStatus">Conectando...</div>
     
     <!-- Welcome Popup -->
     <div class="welcome-popup" id="welcomePopup">
@@ -896,11 +950,133 @@
     <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
     
     <script>
-        // Datos de usuarios (simulando base de datos)
-        let users = JSON.parse(localStorage.getItem('trading_ai_users')) || [];
+        // Configuración de JSONbin.io
+        const JSONBIN_BIN_ID = '68c1bb2880b27952c6e74688';
+        const JSONBIN_MASTER_KEY = '$2a$10$OxbQ4D.qpf2bfaPBnXHcyeG5oYTvmh7gYboQ2nSwvkE8er8lad3vS';
+        const JSONBIN_URL = `https://api.jsonbin.io/v3/b/${JSONBIN_BIN_ID}`;
+        
+        // Función para mostrar notificación
+        function showNotification(message, isError = false) {
+            const notification = document.createElement('div');
+            notification.className = `notification-toast ${isError ? 'error' : ''}`;
+            notification.innerHTML = `
+                <i class="fas ${isError ? 'fa-exclamation-circle' : 'fa-check-circle'}"></i>
+                <span>${message}</span>
+            `;
+            
+            document.body.appendChild(notification);
+            
+            setTimeout(() => {
+                notification.remove();
+            }, 3000);
+        }
+        
+        // Función para actualizar estado de sincronización
+        function updateSyncStatus(status, isError = false) {
+            const syncStatus = document.getElementById('syncStatus');
+            syncStatus.textContent = status;
+            syncStatus.style.color = isError ? '#e74c3c' : '#2ecc71';
+        }
+        
+        // Obtener datos de JSONbin.io
+        async function getDataFromJSONbin() {
+            try {
+                updateSyncStatus('Sincronizando...');
+                const response = await fetch(JSONBIN_URL, {
+                    headers: {
+                        'X-Master-Key': JSONBIN_MASTER_KEY
+                    }
+                });
+                
+                if (!response.ok) {
+                    throw new Error('Error al obtener datos del servidor');
+                }
+                
+                const data = await response.json();
+                updateSyncStatus('Conectado');
+                return data.record || { users: [], lastId: 0 };
+            } catch (error) {
+                console.error('Error obteniendo datos de JSONbin:', error);
+                updateSyncStatus('Modo offline', true);
+                
+                // Fallback a localStorage
+                const localData = localStorage.getItem('trading_ai_users');
+                return localData ? { users: JSON.parse(localData), lastId: 0 } : { users: [], lastId: 0 };
+            }
+        }
+        
+        // Guardar datos en JSONbin.io
+        async function saveDataToJSONbin(data) {
+            try {
+                updateSyncStatus('Guardando...');
+                const response = await fetch(JSONBIN_URL, {
+                    method: 'PUT',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-Master-Key': JSONBIN_MASTER_KEY
+                    },
+                    body: JSON.stringify(data)
+                });
+                
+                if (!response.ok) {
+                    throw new Error('Error al guardar datos en el servidor');
+                }
+                
+                // También guardar localmente como respaldo
+                localStorage.setItem('trading_ai_users', JSON.stringify(data.users));
+                updateSyncStatus('Datos guardados');
+                
+                return true;
+            } catch (error) {
+                console.error('Error guardando en JSONbin:', error);
+                updateSyncStatus('Error guardando', true);
+                
+                // Fallback a localStorage
+                localStorage.setItem('trading_ai_users', JSON.stringify(data.users));
+                return false;
+            }
+        }
+        
+        // Función para sincronizar datos
+        async function syncData() {
+            try {
+                const remoteData = await getDataFromJSONbin();
+                const localUsers = JSON.parse(localStorage.getItem('trading_ai_users') || '[]');
+                
+                // Combinar datos
+                const allUsers = [...remoteData.users];
+                
+                localUsers.forEach(localUser => {
+                    const existingIndex = allUsers.findIndex(u => u.email === localUser.email);
+                    if (existingIndex >= 0) {
+                        allUsers[existingIndex] = { ...allUsers[existingIndex], ...localUser };
+                    } else {
+                        allUsers.push(localUser);
+                    }
+                });
+                
+                // Guardar datos combinados
+                remoteData.users = allUsers;
+                await saveDataToJSONbin(remoteData);
+                
+                return allUsers;
+            } catch (error) {
+                console.error('Error en syncData:', error);
+                const localData = localStorage.getItem('trading_ai_users');
+                return localData ? JSON.parse(localData) : [];
+            }
+        }
+
+        // Datos de usuarios
+        let users = [];
         let currentUser = null;
         let countdownInterval = null;
-        const ADMIN_PASSWORD = "admin8803"; // Contraseña para acceder al panel de admin
+        const ADMIN_PASSWORD = "admin8803";
+        
+        // Inicializar datos
+        async function initializeData() {
+            users = await syncData();
+        }
         
         // Elementos del DOM
         const registerPage = document.getElementById('registerPage');
@@ -962,25 +1138,27 @@
         
         // Inicializar gráfico de TradingView
         function initTradingViewChart() {
-            new TradingView.widget({
-                "autosize": true,
-                "symbol": "BINANCE:BTCUSDT",
-                "interval": "15",
-                "timezone": "Europe/Madrid",
-                "theme": "dark",
-                "style": "1",
-                "locale": "es",
-                "toolbar_bg": "#f1f3f6",
-                "enable_publishing": false,
-                "hide_top_toolbar": true,
-                "hide_legend": true,
-                "save_image": false,
-                "container_id": "tradingview_chart",
-                "studies_overrides": {
-                    "moving average.ma.color": "#4ecdc4",
-                    "moving average.ma.linewidth": 2
-                }
-            });
+            if (typeof TradingView !== 'undefined') {
+                new TradingView.widget({
+                    "autosize": true,
+                    "symbol": "BINANCE:BTCUSDT",
+                    "interval": "15",
+                    "timezone": "Europe/Madrid",
+                    "theme": "dark",
+                    "style": "1",
+                    "locale": "es",
+                    "toolbar_bg": "#f1f3f6",
+                    "enable_publishing": false,
+                    "hide_top_toolbar": true,
+                    "hide_legend": true,
+                    "save_image": false,
+                    "container_id": "tradingview_chart",
+                    "studies_overrides": {
+                        "moving average.ma.color": "#4ecdc4",
+                        "moving average.ma.linewidth": 2
+                    }
+                });
+            }
         }
         
         // Mostrar u ocultar páginas
@@ -1009,7 +1187,7 @@
         }
         
         // Registrar nuevo usuario
-        registerForm.addEventListener('submit', function(e) {
+        registerForm.addEventListener('submit', async function(e) {
             e.preventDefault();
             
             const email = document.getElementById('regEmail').value;
@@ -1023,8 +1201,11 @@
                 return;
             }
             
+            // Obtener datos actualizados
+            const remoteData = await getDataFromJSONbin();
+            
             // Verificar si el usuario ya existe
-            if (users.find(user => user.email === email)) {
+            if (remoteData.users.find(user => user.email === email)) {
                 alert('Este correo electrónico ya está registrado');
                 return;
             }
@@ -1035,7 +1216,7 @@
                 password,
                 wallet,
                 balance: 0,
-                userId: generateUserId(),
+                userId: remoteData.lastId + 1,
                 referralCode: generateReferralCode(),
                 referredBy: refCode || null,
                 referrals: [],
@@ -1047,21 +1228,30 @@
                 countdownEnd: null
             };
             
-            users.push(newUser);
-            localStorage.setItem('trading_ai_users', JSON.stringify(users));
+            // Actualizar la base de datos
+            remoteData.users.push(newUser);
+            remoteData.lastId += 1;
+            const saved = await saveDataToJSONbin(remoteData);
+            
+            if (saved) {
+                showNotification('Registro exitoso');
+            }
             
             // Si fue referido, agregar al usuario que lo refirió
             if (refCode) {
-                const referringUser = users.find(user => user.referralCode === refCode);
+                const referringUser = remoteData.users.find(user => user.referralCode === refCode);
                 if (referringUser) {
                     referringUser.referrals.push({
                         email: email,
                         date: new Date().toLocaleDateString(),
                         earnings: 0
                     });
-                    localStorage.setItem('trading_ai_users', JSON.stringify(users));
+                    await saveDataToJSONbin(remoteData);
                 }
             }
+            
+            // Sincronizar con almacenamiento local
+            users = await syncData();
             
             alert('Registro exitoso. Ahora puedes iniciar sesión.');
             showPage(loginPage);
@@ -1078,12 +1268,15 @@
         }
         
         // Iniciar sesión
-        loginForm.addEventListener('submit', function(e) {
+        loginForm.addEventListener('submit', async function(e) {
             e.preventDefault();
             
             const email = document.getElementById('loginEmail').value;
             const password = document.getElementById('loginPassword').value;
             const rememberMe = document.getElementById('rememberMe').checked;
+            
+            // Sincronizar antes de buscar el usuario
+            users = await syncData();
             
             const user = users.find(u => u.email === email && u.password === password);
             
@@ -1102,7 +1295,10 @@
         });
         
         // Recordar credenciales
-        window.addEventListener('DOMContentLoaded', function() {
+        window.addEventListener('DOMContentLoaded', async function() {
+            // Inicializar datos
+            await initializeData();
+            
             const remembered = JSON.parse(localStorage.getItem('trading_ai_remembered'));
             if (remembered) {
                 document.getElementById('loginEmail').value = remembered.email;
@@ -1110,7 +1306,7 @@
                 document.getElementById('rememberMe').checked = true;
             }
             
-            // Mostrar botón de admin si es la primera vez
+            // Mostrar botón de admin
             const adminBtnShown = localStorage.getItem('admin_btn_shown');
             if (!adminBtnShown) {
                 setTimeout(() => {
@@ -1277,11 +1473,11 @@
         copyWallet.addEventListener('click', function() {
             const walletAddress = document.getElementById('walletAddress');
             navigator.clipboard.writeText(walletAddress.textContent);
-            alert('Dirección copiada al portapapeles');
+            showNotification('Dirección copiada al portapapeles');
         });
         
         // Completar pago
-        completePayment.addEventListener('click', function() {
+        completePayment.addEventListener('click', async function() {
             const amount = prompt("Ingrese el monto de la recarga (entre 3 y 100 USDT):");
             
             if (!amount || isNaN(amount) || amount < 3 || amount > 100) {
@@ -1304,7 +1500,16 @@
             const userIndex = users.findIndex(u => u.email === currentUser.email);
             if (userIndex !== -1) {
                 users[userIndex] = currentUser;
-                localStorage.setItem('trading_ai_users', JSON.stringify(users));
+                
+                // Guardar en JSONbin
+                const remoteData = await getDataFromJSONbin();
+                const remoteUserIndex = remoteData.users.findIndex(u => u.email === currentUser.email);
+                if (remoteUserIndex !== -1) {
+                    remoteData.users[remoteUserIndex] = currentUser;
+                    await saveDataToJSONbin(remoteData);
+                } else {
+                    localStorage.setItem('trading_ai_users', JSON.stringify(users));
+                }
             }
             
             // Agregar notificación
@@ -1314,11 +1519,11 @@
             paymentNotifications.appendChild(notification);
             
             updateUI();
-            alert(`Recarga de ${amount} USDT solicitada. Debe ser aprobada por un administrador.`);
+            showNotification(`Recarga de ${amount} USDT solicitada. Debe ser aprobada por un administrador.`);
         });
         
         // Confirmar retiro
-        confirmWithdraw.addEventListener('click', function() {
+        confirmWithdraw.addEventListener('click', async function() {
             const amount = parseFloat(document.getElementById('withdrawAmount').value);
             const address = document.getElementById('withdrawAddress').value;
             
@@ -1353,7 +1558,16 @@
             const userIndex = users.findIndex(u => u.email === currentUser.email);
             if (userIndex !== -1) {
                 users[userIndex] = currentUser;
-                localStorage.setItem('trading_ai_users', JSON.stringify(users));
+                
+                // Guardar en JSONbin
+                const remoteData = await getDataFromJSONbin();
+                const remoteUserIndex = remoteData.users.findIndex(u => u.email === currentUser.email);
+                if (remoteUserIndex !== -1) {
+                    remoteData.users[remoteUserIndex] = currentUser;
+                    await saveDataToJSONbin(remoteData);
+                } else {
+                    localStorage.setItem('trading_ai_users', JSON.stringify(users));
+                }
             }
             
             // Agregar notificación
@@ -1366,7 +1580,7 @@
             withdrawNotifications.appendChild(notification);
             
             updateUI();
-            alert(`Retiro de ${amount} USDT solicitado. Debe ser aprobado por un administrador.`);
+            showNotification(`Retiro de ${amount} USDT solicitado. Debe ser aprobado por un administrador.`);
         });
         
         // Navegación entre login y registro
@@ -1425,7 +1639,7 @@
         // Copiar enlace de referido
         copyReferral.addEventListener('click', function() {
             navigator.clipboard.writeText(referralLink.textContent);
-            alert('Enlace de referido copiado al portapapeles');
+            showNotification('Enlace de referido copiado al portapapeles');
         });
         
         // Cerrar sesión
@@ -1458,7 +1672,10 @@
         });
         
         // Cargar usuarios en el panel de administración
-        function loadAdminUsers() {
+        async function loadAdminUsers() {
+            // Sincronizar antes de cargar
+            users = await syncData();
+            
             adminUsersList.innerHTML = '';
             
             users.forEach(user => {
@@ -1484,7 +1701,7 @@
             
             // Agregar event listeners a los checkboxes y botones
             document.querySelectorAll('.recharge-approved').forEach(checkbox => {
-                checkbox.addEventListener('change', function() {
+                checkbox.addEventListener('change', async function() {
                     const userEmail = this.getAttribute('data-user');
                     const user = users.find(u => u.email === userEmail);
                     if (user) {
@@ -1540,7 +1757,15 @@
                             }
                         }
                         
-                        localStorage.setItem('trading_ai_users', JSON.stringify(users));
+                        // Guardar cambios en JSONbin
+                        const remoteData = await getDataFromJSONbin();
+                        const remoteUserIndex = remoteData.users.findIndex(u => u.email === userEmail);
+                        if (remoteUserIndex !== -1) {
+                            remoteData.users[remoteUserIndex] = user;
+                            await saveDataToJSONbin(remoteData);
+                        } else {
+                            localStorage.setItem('trading_ai_users', JSON.stringify(users));
+                        }
                         
                         // Si es el usuario actual, actualizar la UI
                         if (currentUser && currentUser.email === userEmail) {
@@ -1552,7 +1777,7 @@
             });
             
             document.querySelectorAll('.withdraw-approved').forEach(checkbox => {
-                checkbox.addEventListener('change', function() {
+                checkbox.addEventListener('change', async function() {
                     const userEmail = this.getAttribute('data-user');
                     const user = users.find(u => u.email === userEmail);
                     if (user) {
@@ -1570,7 +1795,15 @@
                             }
                         }
                         
-                        localStorage.setItem('trading_ai_users', JSON.stringify(users));
+                        // Guardar cambios en JSONbin
+                        const remoteData = await getDataFromJSONbin();
+                        const remoteUserIndex = remoteData.users.findIndex(u => u.email === userEmail);
+                        if (remoteUserIndex !== -1) {
+                            remoteData.users[remoteUserIndex] = user;
+                            await saveDataToJSONbin(remoteData);
+                        } else {
+                            localStorage.setItem('trading_ai_users', JSON.stringify(users));
+                        }
                         
                         // Si es el usuario actual, actualizar la UI
                         if (currentUser && currentUser.email === userEmail) {
@@ -1619,7 +1852,7 @@
         // Copiar wallet desde panel de admin
         copyAdminWallet.addEventListener('click', function() {
             navigator.clipboard.writeText(adminUserWalletAddress.textContent);
-            alert('Wallet copiada al portapapeles');
+            showNotification('Wallet copiada al portapapeles');
         });
     </script>
 </body>
